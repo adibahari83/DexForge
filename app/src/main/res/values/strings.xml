@@ -1,0 +1,30 @@
+<resources>
+    <string name="app_name">DexForge</string>
+    <string name="app_tagline">Dekompilasi &amp; Ekstraktor Struktur APK</string>
+    <string name="action_pick_apk">Pilih File APK</string>
+    <string name="action_demo_self_apk">Uji APK Ini</string>
+    <string name="action_export_zip">Ekspor ZIP</string>
+    <string name="action_export_folder">Ekspor Folder</string>
+    <string name="action_copy_code">Salin Kode</string>
+    <string name="action_share_file">Bagikan File</string>
+    <string name="tab_overview">Ringkasan</string>
+    <string name="tab_explorer">File &amp; Folder</string>
+    <string name="tab_search">Cari Kode</string>
+    <string name="tab_manifest">Manifest</string>
+    <string name="section_recent_projects">Proyek Dekompilasi</string>
+    <string name="empty_projects_title">Belum Ada APK yang Diekstrak</string>
+    <string name="empty_projects_desc">Pilih file .apk dari penyimpanan untuk mengekstrak seluruh folder, XML, resources, Smali, dan kode Java yang siap diunduh.</string>
+    <string name="search_files_hint">Cari nama file atau folder...</string>
+    <string name="search_code_hint">Cari kata kunci di Java, Smali, XML...</string>
+    <string name="cd_back">Kembali</string>
+    <string name="cd_close">Tutup</string>
+    <string name="cd_theme_toggle">Ubah Tema Tampilan</string>
+    <string name="cd_hero_illustration">Ilustrasi dekompilasi APK ke struktur folder dan kode</string>
+    <string name="cd_folder_icon">Ikon folder</string>
+    <string name="cd_file_icon">Ikon file</string>
+    <string name="action_upload_github">Upload GitHub</string>
+    <string name="github_connect_title">Hubungkan Akun GitHub</string>
+    <string name="github_upload_title">Simpan Proyek ke GitHub</string>
+    <string name="github_token_hint">GitHub Personal Access Token (ghp_...)</string>
+    <string name="github_open_repo">Buka di GitHub</string>
+</resources>

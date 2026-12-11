@@ -1,0 +1,6 @@
+{
+  "name": "DexForge",
+  "description": "Dekompilasi dan ekstrak isi APK lengkap menjadi struktur folder, XML, Smali, dan kode Java.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
