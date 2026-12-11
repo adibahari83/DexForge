@@ -32,10 +32,8 @@ import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.LightMode
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -68,7 +66,6 @@ import com.example.ui.theme.JetBrainsMonoFamily
 fun HomeScreen(
   uiState: DecompilerUiState,
   onPickApk: () -> Unit,
-  onDemoSelfApk: () -> Unit,
   onOpenProject: (DecompiledProject) -> Unit,
   onDeleteProject: (DecompiledProject) -> Unit,
   onToggleTheme: () -> Unit,
@@ -91,7 +88,6 @@ fun HomeScreen(
         HeroActionCard(
           isDecompiling = uiState.decompileProgress != null,
           onPickApk = onPickApk,
-          onDemoSelfApk = onDemoSelfApk,
         )
       }
 
@@ -212,7 +208,6 @@ private fun HomeHeaderRow(
 private fun HeroActionCard(
   isDecompiling: Boolean,
   onPickApk: () -> Unit,
-  onDemoSelfApk: () -> Unit,
 ) {
   Card(
     shape = RoundedCornerShape(22.dp),
@@ -274,50 +269,21 @@ private fun HeroActionCard(
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(modifier = Modifier.height(16.dp))
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(10.dp),
+        Button(
+          onClick = onPickApk,
+          enabled = !isDecompiling,
+          shape = RoundedCornerShape(14.dp),
+          contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
+          modifier = Modifier.fillMaxWidth().minimumInteractiveComponentSize().testTag("pick_apk_button"),
         ) {
-          Button(
-            onClick = onPickApk,
-            enabled = !isDecompiling,
-            shape = RoundedCornerShape(14.dp),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-            modifier = Modifier.weight(1.3f).minimumInteractiveComponentSize().testTag("pick_apk_button"),
-          ) {
-            Icon(
-              imageVector = Icons.Filled.UploadFile,
-              contentDescription = null,
-              modifier = Modifier.size(18.dp),
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(text = stringResource(R.string.action_pick_apk), maxLines = 1)
-          }
-
-          OutlinedButton(
-            onClick = onDemoSelfApk,
-            enabled = !isDecompiling,
-            shape = RoundedCornerShape(14.dp),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.secondary),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)),
-            modifier = Modifier.weight(1f).minimumInteractiveComponentSize().testTag("demo_self_apk_button"),
-          ) {
-            Icon(
-              imageVector = Icons.Filled.PlayArrow,
-              contentDescription = null,
-              modifier = Modifier.size(18.dp),
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(text = stringResource(R.string.action_demo_self_apk), maxLines = 1)
-          }
+          Icon(
+            imageVector = Icons.Filled.UploadFile,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+          )
+          Spacer(modifier = Modifier.width(8.dp))
+          Text(text = stringResource(R.string.action_pick_apk), maxLines = 1)
         }
-        Spacer(modifier = Modifier.height(10.dp))
-        Text(
-          text = stringResource(R.string.demo_self_apk_hint),
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
       }
     }
   }

@@ -1,20 +1,64 @@
 package com.example.decompiler
 
+import java.io.Closeable
+import java.io.File
+import java.io.RandomAccessFile
+import java.nio.MappedByteBuffer
+import java.nio.channels.FileChannel
 import java.nio.charset.StandardCharsets
 
-internal class BinaryReader(private val data: ByteArray, initialPos: Int = 0) {
+internal interface ByteSource : Closeable {
+  val size: Int
+  fun getByte(index: Int): Byte
+  fun getBytes(index: Int, dst: ByteArray)
+  override fun close() {}
+}
+
+internal class ByteArraySource(private val data: ByteArray) : ByteSource {
+  override val size: Int get() = data.size
+  override fun getByte(index: Int): Byte = data[index]
+  override fun getBytes(index: Int, dst: ByteArray) {
+    System.arraycopy(data, index, dst, 0, dst.size)
+  }
+}
+
+internal class MappedFileSource(file: File) : ByteSource {
+  private val raf = RandomAccessFile(file, "r")
+  private val channel = raf.channel
+  private val buffer: MappedByteBuffer =
+    channel.map(FileChannel.MapMode.READ_ONLY, 0L, file.length().coerceAtMost(Int.MAX_VALUE.toLong()))
+
+  override val size: Int = file.length().coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+
+  override fun getByte(index: Int): Byte = buffer.get(index)
+
+  override fun getBytes(index: Int, dst: ByteArray) {
+    val dup = buffer.duplicate()
+    dup.position(index)
+    dup.get(dst)
+  }
+
+  override fun close() {
+    runCatching { channel.close() }
+    runCatching { raf.close() }
+  }
+}
+
+internal class BinaryReader(private val source: ByteSource, initialPos: Int = 0) {
+  constructor(data: ByteArray, initialPos: Int = 0) : this(ByteArraySource(data), initialPos)
+
   var pos: Int = initialPos
 
   val size: Int
-    get() = data.size
+    get() = source.size
 
   val remaining: Int
-    get() = (data.size - pos).coerceAtLeast(0)
+    get() = (source.size - pos).coerceAtLeast(0)
 
-  fun hasRemaining(bytes: Int): Boolean = pos >= 0 && pos + bytes <= data.size
+  fun hasRemaining(bytes: Int): Boolean = pos >= 0 && pos + bytes <= source.size
 
   fun seek(newPos: Int) {
-    pos = newPos.coerceIn(0, data.size)
+    pos = newPos.coerceIn(0, source.size)
   }
 
   fun skip(bytes: Int) {
@@ -23,21 +67,21 @@ internal class BinaryReader(private val data: ByteArray, initialPos: Int = 0) {
 
   fun readUByte(): Int {
     if (!hasRemaining(1)) return 0
-    return data[pos++].toInt() and 0xFF
+    return source.getByte(pos++).toInt() and 0xFF
   }
 
   fun readByte(): Byte {
     if (!hasRemaining(1)) return 0
-    return data[pos++]
+    return source.getByte(pos++)
   }
 
   fun readUShort(): Int {
     if (!hasRemaining(2)) {
-      pos = data.size
+      pos = source.size
       return 0
     }
-    val b0 = data[pos++].toInt() and 0xFF
-    val b1 = data[pos++].toInt() and 0xFF
+    val b0 = source.getByte(pos++).toInt() and 0xFF
+    val b1 = source.getByte(pos++).toInt() and 0xFF
     return b0 or (b1 shl 8)
   }
 
@@ -45,34 +89,25 @@ internal class BinaryReader(private val data: ByteArray, initialPos: Int = 0) {
 
   fun readInt(): Int {
     if (!hasRemaining(4)) {
-      pos = data.size
+      pos = source.size
       return 0
     }
-    val b0 = data[pos++].toInt() and 0xFF
-    val b1 = data[pos++].toInt() and 0xFF
-    val b2 = data[pos++].toInt() and 0xFF
-    val b3 = data[pos++].toInt() and 0xFF
+    val b0 = source.getByte(pos++).toInt() and 0xFF
+    val b1 = source.getByte(pos++).toInt() and 0xFF
+    val b2 = source.getByte(pos++).toInt() and 0xFF
+    val b3 = source.getByte(pos++).toInt() and 0xFF
     return b0 or (b1 shl 8) or (b2 shl 16) or (b3 shl 24)
   }
 
   fun readUInt(): Long = readInt().toLong() and 0xFFFFFFFFL
 
-  fun readLong(): Long {
-    val low = readUInt()
-    val high = readUInt()
-    return low or (high shl 32)
-  }
-
   fun readBytes(length: Int): ByteArray {
-    if (length <= 0 || !hasRemaining(length)) {
-      val avail = remaining
-      if (avail <= 0) return ByteArray(0)
-      val out = data.copyOfRange(pos, pos + avail)
-      pos += avail
-      return out
-    }
-    val out = data.copyOfRange(pos, pos + length)
-    pos += length
+    if (length <= 0) return ByteArray(0)
+    val safeLen = length.coerceAtMost(remaining)
+    if (safeLen <= 0) return ByteArray(0)
+    val out = ByteArray(safeLen)
+    source.getBytes(pos, out)
+    pos += safeLen
     return out
   }
 
@@ -87,8 +122,6 @@ internal class BinaryReader(private val data: ByteArray, initialPos: Int = 0) {
     }
     return result
   }
-
-  fun readUleb128p1(): Int = readUleb128() - 1
 
   fun readSleb128(): Int {
     var result = 0
@@ -109,11 +142,14 @@ internal class BinaryReader(private val data: ByteArray, initialPos: Int = 0) {
   fun readMutf8String(): String {
     readUleb128() // utf16_size
     val start = pos
-    while (pos < data.size && data[pos].toInt() != 0) {
+    val limit = source.size
+    while (pos < limit && source.getByte(pos).toInt() != 0) {
       pos++
     }
-    val raw = data.copyOfRange(start, pos)
-    if (pos < data.size && data[pos].toInt() == 0) {
+    val len = (pos - start).coerceAtLeast(0)
+    val raw = ByteArray(len)
+    if (len > 0) source.getBytes(start, raw)
+    if (pos < limit && source.getByte(pos).toInt() == 0) {
       pos++
     }
     return decodeMutf8(raw)
@@ -127,18 +163,18 @@ internal class BinaryReader(private val data: ByteArray, initialPos: Int = 0) {
   }
 
   fun readIntAt(offset: Int): Int {
-    if (offset < 0 || offset + 4 > data.size) return 0
-    val b0 = data[offset].toInt() and 0xFF
-    val b1 = data[offset + 1].toInt() and 0xFF
-    val b2 = data[offset + 2].toInt() and 0xFF
-    val b3 = data[offset + 3].toInt() and 0xFF
+    if (offset < 0 || offset + 4 > source.size) return 0
+    val b0 = source.getByte(offset).toInt() and 0xFF
+    val b1 = source.getByte(offset + 1).toInt() and 0xFF
+    val b2 = source.getByte(offset + 2).toInt() and 0xFF
+    val b3 = source.getByte(offset + 3).toInt() and 0xFF
     return b0 or (b1 shl 8) or (b2 shl 16) or (b3 shl 24)
   }
 
   fun readUShortAt(offset: Int): Int {
-    if (offset < 0 || offset + 2 > data.size) return 0
-    val b0 = data[offset].toInt() and 0xFF
-    val b1 = data[offset + 1].toInt() and 0xFF
+    if (offset < 0 || offset + 2 > source.size) return 0
+    val b0 = source.getByte(offset).toInt() and 0xFF
+    val b1 = source.getByte(offset + 1).toInt() and 0xFF
     return b0 or (b1 shl 8)
   }
 

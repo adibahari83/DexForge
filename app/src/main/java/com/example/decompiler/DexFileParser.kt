@@ -68,7 +68,9 @@ internal data class DexClassDef(
   val virtualMethods: List<DexMethodDef>,
 )
 
-internal class DexFileParser(private val bytes: ByteArray) {
+internal class DexFileParser(private val source: ByteSource) : java.io.Closeable {
+  constructor(bytes: ByteArray) : this(ByteArraySource(bytes))
+
   val isValid: Boolean
   val classCount: Int
 
@@ -84,12 +86,13 @@ internal class DexFileParser(private val bytes: ByteArray) {
   private val methodIdsOff: Int
   private val classDefsOff: Int
 
-  // Lightweight string cache so repeated strings aren't re-decoded, without allocating proto/field/method/class tables upfront
-  private val stringsCache: Array<String?>
+  // Fixed-size direct-mapped string cache (4096 slots) keeps memory constant regardless of DEX size
+  private val cacheKeys = IntArray(4096) { -1 }
+  private val cacheVals = arrayOfNulls<String>(4096)
 
   init {
-    val reader = BinaryReader(bytes)
-    val magic = if (bytes.size >= 112) reader.readFixedAscii(8) else ""
+    val reader = BinaryReader(source)
+    val magic = if (source.size >= 112) reader.readFixedAscii(8) else ""
     isValid = magic.startsWith("dex\n")
 
     if (!isValid) {
@@ -105,7 +108,6 @@ internal class DexFileParser(private val bytes: ByteArray) {
       methodIdsOff = 0
       classCount = 0
       classDefsOff = 0
-      stringsCache = emptyArray()
     } else {
       reader.seek(56)
       stringIdsSize = reader.readInt().coerceIn(0, 1_000_000)
@@ -120,39 +122,46 @@ internal class DexFileParser(private val bytes: ByteArray) {
       methodIdsOff = reader.readInt()
       classCount = reader.readInt().coerceIn(0, 200_000)
       classDefsOff = reader.readInt()
-      stringsCache = arrayOfNulls(stringIdsSize)
     }
+  }
+
+  override fun close() {
+    source.close()
   }
 
   fun getString(idx: Int): String {
     if (idx < 0 || idx >= stringIdsSize) return ""
-    stringsCache[idx]?.let { return it }
-    val reader = BinaryReader(bytes)
+    val slot = idx and 4095
+    if (cacheKeys[slot] == idx) {
+      cacheVals[slot]?.let { return it }
+    }
+    val reader = BinaryReader(source)
     val dataOff = reader.readIntAt(stringIdsOff + idx * 4)
     val decoded =
-      if (dataOff > 0 && dataOff < bytes.size) {
+      if (dataOff > 0 && dataOff < source.size) {
         reader.seek(dataOff)
         reader.readMutf8String()
       } else ""
-    stringsCache[idx] = decoded
+    cacheKeys[slot] = idx
+    cacheVals[slot] = decoded
     return decoded
   }
 
   fun getType(idx: Int): String {
     if (idx < 0 || idx >= typeIdsSize) return "Ljava/lang/Object;"
-    val strIdx = BinaryReader(bytes).readIntAt(typeIdsOff + idx * 4)
+    val strIdx = BinaryReader(source).readIntAt(typeIdsOff + idx * 4)
     return getString(strIdx).ifEmpty { "Ljava/lang/Object;" }
   }
 
   fun getProto(idx: Int): DexProto {
     if (idx < 0 || idx >= protoIdsSize) return DexProto("V", emptyList())
-    val reader = BinaryReader(bytes)
+    val reader = BinaryReader(source)
     val base = protoIdsOff + idx * 12
     val retTypeIdx = reader.readIntAt(base + 4)
     val paramsOff = reader.readIntAt(base + 8)
     val retType = getType(retTypeIdx)
     val paramTypes =
-      if (paramsOff > 0 && paramsOff + 4 <= bytes.size) {
+      if (paramsOff > 0 && paramsOff + 4 <= source.size) {
         reader.seek(paramsOff)
         val count = reader.readInt().coerceIn(0, 255)
         List(count) { getType(reader.readUShort()) }
@@ -162,7 +171,7 @@ internal class DexFileParser(private val bytes: ByteArray) {
 
   fun getFieldRef(idx: Int): DexFieldRef? {
     if (idx < 0 || idx >= fieldIdsSize) return null
-    val reader = BinaryReader(bytes)
+    val reader = BinaryReader(source)
     val base = fieldIdsOff + idx * 8
     val classIdx = reader.readUShortAt(base)
     val typeIdx = reader.readUShortAt(base + 2)
@@ -176,7 +185,7 @@ internal class DexFileParser(private val bytes: ByteArray) {
 
   fun getMethodRef(idx: Int): DexMethodRef? {
     if (idx < 0 || idx >= methodIdsSize) return null
-    val reader = BinaryReader(bytes)
+    val reader = BinaryReader(source)
     val base = methodIdsOff + idx * 8
     val classIdx = reader.readUShortAt(base)
     val protoIdx = reader.readUShortAt(base + 2)
@@ -193,10 +202,10 @@ internal class DexFileParser(private val bytes: ByteArray) {
    */
   inline fun forEachClass(action: (index: Int, classDef: DexClassDef) -> Unit) {
     if (!isValid) return
-    val reader = BinaryReader(bytes)
+    val reader = BinaryReader(source)
     for (idx in 0 until classCount) {
       val off = classDefsOff + idx * 32
-      if (off + 32 > bytes.size) break
+      if (off + 32 > source.size) break
       action(idx, parseClassDef(reader, off))
     }
   }
@@ -223,14 +232,14 @@ internal class DexFileParser(private val bytes: ByteArray) {
     val sourceFile = if (sourceFileIdx >= 0) getString(sourceFileIdx).ifEmpty { null } else null
 
     val interfaces =
-      if (interfacesOff > 0 && interfacesOff + 4 <= bytes.size) {
+      if (interfacesOff > 0 && interfacesOff + 4 <= source.size) {
         reader.seek(interfacesOff)
         val count = reader.readInt().coerceIn(0, 256)
         List(count) { getType(reader.readUShort()) }
       } else emptyList()
 
     val staticValues =
-      if (staticValuesOff > 0 && staticValuesOff < bytes.size) {
+      if (staticValuesOff > 0 && staticValuesOff < source.size) {
         parseEncodedArray(reader, staticValuesOff)
       } else emptyList()
 
@@ -239,7 +248,7 @@ internal class DexFileParser(private val bytes: ByteArray) {
     val directMethods = ArrayList<DexMethodDef>()
     val virtualMethods = ArrayList<DexMethodDef>()
 
-    if (classDataOff > 0 && classDataOff < bytes.size) {
+    if (classDataOff > 0 && classDataOff < source.size) {
       reader.seek(classDataOff)
       val staticFieldsSize = reader.readUleb128().coerceIn(0, 50_000)
       val instanceFieldsSize = reader.readUleb128().coerceIn(0, 50_000)
@@ -372,14 +381,14 @@ internal class DexFileParser(private val bytes: ByteArray) {
   }
 
   private fun parseCodeItem(offset: Int): DexCodeItem? {
-    if (offset <= 0 || offset + 16 > bytes.size) return null
-    val reader = BinaryReader(bytes, offset)
+    if (offset <= 0 || offset + 16 > source.size) return null
+    val reader = BinaryReader(source, offset)
     val registersSize = reader.readUShort()
     val insSize = reader.readUShort()
     val outsSize = reader.readUShort()
     val triesSize = reader.readUShort()
     reader.readInt() // debug_info_off
-    val maxInsns = ((bytes.size - reader.pos) / 2).coerceIn(0, 200_000)
+    val maxInsns = ((source.size - reader.pos) / 2).coerceIn(0, 200_000)
     val insnsSize = reader.readInt().coerceIn(0, maxInsns)
 
     val insns = ShortArray(insnsSize) { reader.readShort() }
@@ -391,7 +400,7 @@ internal class DexFileParser(private val bytes: ByteArray) {
       val handlersBase = triesStart + triesSize * 8
 
       for (t in 0 until triesSize.coerceIn(0, 1024)) {
-        if (triesStart + t * 8 + 8 > bytes.size) break
+        if (triesStart + t * 8 + 8 > source.size) break
         reader.seek(triesStart + t * 8)
         val startAddr = reader.readInt()
         val insnCount = reader.readUShort()
@@ -399,7 +408,7 @@ internal class DexFileParser(private val bytes: ByteArray) {
         val handlerList = ArrayList<Pair<String, Int>>()
 
         val handlerPos = handlersBase + handlerOff
-        if (handlerPos in 0 until bytes.size) {
+        if (handlerPos in 0 until source.size) {
           reader.seek(handlerPos)
           val count = reader.readSleb128()
           val absCount = kotlin.math.abs(count).coerceIn(0, 64)

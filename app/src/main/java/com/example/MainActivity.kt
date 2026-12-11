@@ -127,7 +127,6 @@ class MainActivity : ComponentActivity() {
                     arrayOf("application/vnd.android.package-archive", "application/octet-stream", "*/*")
                   )
                 },
-                onDemoSelfApk = { vm.decompileSelfApk() },
                 onOpenProject = { vm.openProject(it) },
                 onDeleteProject = { vm.deleteProject(it) },
                 onToggleTheme = { vm.toggleTheme() },

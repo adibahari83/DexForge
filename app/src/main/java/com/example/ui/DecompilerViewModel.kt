@@ -166,47 +166,6 @@ class DecompilerViewModel(application: Application) : AndroidViewModel(applicati
     }
   }
 
-  fun decompileSelfApk() {
-    if (_uiState.value.decompileProgress != null) return
-    val ctx = getApplication<Application>()
-    val sourceDir = ctx.applicationInfo.sourceDir
-    if (sourceDir.isNullOrBlank()) {
-      _uiState.update { it.copy(snackbarMessage = "Lokasi APK aplikasi tidak tersedia.") }
-      return
-    }
-    val sourceApk = File(sourceDir)
-    if (!sourceApk.exists() || !sourceApk.canRead()) {
-      _uiState.update { it.copy(snackbarMessage = "File APK aplikasi tidak dapat dibaca di perangkat.") }
-      return
-    }
-    viewModelScope.launch {
-      try {
-        val project =
-          engine.decompileApkFile(sourceApk, "DexForge_demo.apk") { progress ->
-            _uiState.update { it.copy(decompileProgress = progress) }
-          }
-        val list = engine.loadSavedProjects()
-        _uiState.update {
-          it.copy(
-            projects = list,
-            decompileProgress = null,
-            snackbarMessage = "Demo APK berhasil didekompilasi (${project.stats.javaClassesCount} kelas).",
-          )
-        }
-        openProject(project)
-      } catch (e: CancellationException) {
-        throw e
-      } catch (t: Throwable) {
-        _uiState.update {
-          it.copy(
-            decompileProgress = null,
-            snackbarMessage = "Gagal mendekompilasi demo APK: ${t.message ?: t.javaClass.simpleName}",
-          )
-        }
-      }
-    }
-  }
-
   fun openProject(project: DecompiledProject) {
     _uiState.update {
       it.copy(

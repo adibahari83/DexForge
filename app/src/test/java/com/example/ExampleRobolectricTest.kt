@@ -60,4 +60,42 @@ class ExampleRobolectricTest {
     val searchHits = engine.searchCodeInProject(project.rootDirPath, "com.test.app")
     assertTrue(searchHits.isNotEmpty())
   }
+
+  @Test
+  fun `engine decompiles real built app-debug apk cleanly without crash`() = runTest {
+    val candidates =
+      listOf(
+        File("build/outputs/apk/debug/app-debug.apk"),
+        File("app/build/outputs/apk/debug/app-debug.apk"),
+      )
+    val realApk = candidates.firstOrNull { it.exists() && it.length() > 100_000L } ?: return@runTest
+
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val engine = ApkDecompilerEngine(context)
+    val startMs = System.currentTimeMillis()
+    val project = engine.decompileApkFile(realApk, "app-debug.apk") {}
+    val elapsedMs = System.currentTimeMillis() - startMs
+
+    println(
+      "REAL_APK_BENCHMARK: elapsedMs=$elapsedMs, totalFiles=${project.stats.totalFiles}, " +
+        "java=${project.stats.javaClassesCount}, smali=${project.stats.smaliClassesCount}, " +
+        "dex=${project.stats.dexFilesCount}, pkg=${project.packageName}"
+    )
+
+    assertTrue(project.packageName.startsWith("com.aistudio.dexforge"))
+    assertEquals("DexForge", project.displayName)
+    assertTrue(project.stats.javaClassesCount > 5000)
+    assertTrue(project.stats.dexFilesCount >= 1)
+
+    val manifest = File(project.rootDirPath, "AndroidManifest.xml")
+    assertTrue(manifest.exists())
+    assertTrue(manifest.readText().contains("com.example.MainActivity"))
+  }
+
+  @Test
+  fun `main activity launches and renders home screen cleanly`() {
+    val controller = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).setup()
+    val activity = controller.get()
+    assertTrue(!activity.isFinishing)
+  }
 }

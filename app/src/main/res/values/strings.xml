@@ -2,8 +2,6 @@
     <string name="app_name">DexForge</string>
     <string name="app_tagline">Dekompilasi &amp; Ekstraktor Struktur APK</string>
     <string name="action_pick_apk">Pilih File APK</string>
-    <string name="action_demo_self_apk">Demo Instan</string>
-    <string name="demo_self_apk_hint">Demo Instan langsung mendekompilasi APK aplikasi DexForge ini sendiri sebagai contoh hasil ekstraksi tanpa perlu menyiapkan file .apk.</string>
     <string name="action_export_zip">Ekspor ZIP</string>
     <string name="action_export_folder">Ekspor Folder</string>
     <string name="action_copy_code">Salin Kode</string>
