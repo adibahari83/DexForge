@@ -70,12 +70,22 @@ internal data class DexClassDef(
 
 internal class DexFileParser(private val bytes: ByteArray) {
   val isValid: Boolean
-  val strings: List<String>
-  val types: List<String>
-  val protos: List<DexProto>
-  val fields: List<DexFieldRef>
-  val methods: List<DexMethodRef>
-  val classes: List<DexClassDef>
+  val classCount: Int
+
+  private val stringIdsSize: Int
+  private val stringIdsOff: Int
+  private val typeIdsSize: Int
+  private val typeIdsOff: Int
+  private val protoIdsSize: Int
+  private val protoIdsOff: Int
+  private val fieldIdsSize: Int
+  private val fieldIdsOff: Int
+  private val methodIdsSize: Int
+  private val methodIdsOff: Int
+  private val classDefsOff: Int
+
+  // Lightweight string cache so repeated strings aren't re-decoded, without allocating proto/field/method/class tables upfront
+  private val stringsCache: Array<String?>
 
   init {
     val reader = BinaryReader(bytes)
@@ -83,91 +93,121 @@ internal class DexFileParser(private val bytes: ByteArray) {
     isValid = magic.startsWith("dex\n")
 
     if (!isValid) {
-      strings = emptyList()
-      types = emptyList()
-      protos = emptyList()
-      fields = emptyList()
-      methods = emptyList()
-      classes = emptyList()
+      stringIdsSize = 0
+      stringIdsOff = 0
+      typeIdsSize = 0
+      typeIdsOff = 0
+      protoIdsSize = 0
+      protoIdsOff = 0
+      fieldIdsSize = 0
+      fieldIdsOff = 0
+      methodIdsSize = 0
+      methodIdsOff = 0
+      classCount = 0
+      classDefsOff = 0
+      stringsCache = emptyArray()
     } else {
       reader.seek(56)
-      val stringIdsSize = reader.readInt().coerceIn(0, 1_000_000)
-      val stringIdsOff = reader.readInt()
-      val typeIdsSize = reader.readInt().coerceIn(0, 500_000)
-      val typeIdsOff = reader.readInt()
-      val protoIdsSize = reader.readInt().coerceIn(0, 500_000)
-      val protoIdsOff = reader.readInt()
-      val fieldIdsSize = reader.readInt().coerceIn(0, 500_000)
-      val fieldIdsOff = reader.readInt()
-      val methodIdsSize = reader.readInt().coerceIn(0, 500_000)
-      val methodIdsOff = reader.readInt()
-      val classDefsSize = reader.readInt().coerceIn(0, 200_000)
-      val classDefsOff = reader.readInt()
-
-      strings =
-        List(stringIdsSize) { idx ->
-          val dataOff = reader.readIntAt(stringIdsOff + idx * 4)
-          if (dataOff > 0 && dataOff < bytes.size) {
-            reader.seek(dataOff)
-            reader.readMutf8String()
-          } else ""
-        }
-
-      types =
-        List(typeIdsSize) { idx ->
-          val strIdx = reader.readIntAt(typeIdsOff + idx * 4)
-          strings.getOrElse(strIdx) { "Ljava/lang/Object;" }
-        }
-
-      protos =
-        List(protoIdsSize) { idx ->
-          val base = protoIdsOff + idx * 12
-          val retTypeIdx = reader.readIntAt(base + 4)
-          val paramsOff = reader.readIntAt(base + 8)
-          val retType = types.getOrElse(retTypeIdx) { "V" }
-          val paramTypes =
-            if (paramsOff > 0 && paramsOff + 4 <= bytes.size) {
-              reader.seek(paramsOff)
-              val count = reader.readInt().coerceIn(0, 255)
-              List(count) { types.getOrElse(reader.readUShort()) { "Ljava/lang/Object;" } }
-            } else emptyList()
-          DexProto(retType, paramTypes)
-        }
-
-      fields =
-        List(fieldIdsSize) { idx ->
-          val base = fieldIdsOff + idx * 8
-          val classIdx = reader.readUShortAt(base)
-          val typeIdx = reader.readUShortAt(base + 2)
-          val nameIdx = reader.readIntAt(base + 4)
-          DexFieldRef(
-            classType = types.getOrElse(classIdx) { "Ljava/lang/Object;" },
-            type = types.getOrElse(typeIdx) { "Ljava/lang/Object;" },
-            name = strings.getOrElse(nameIdx) { "field_$idx" },
-          )
-        }
-
-      methods =
-        List(methodIdsSize) { idx ->
-          val base = methodIdsOff + idx * 8
-          val classIdx = reader.readUShortAt(base)
-          val protoIdx = reader.readUShortAt(base + 2)
-          val nameIdx = reader.readIntAt(base + 4)
-          DexMethodRef(
-            classType = types.getOrElse(classIdx) { "Ljava/lang/Object;" },
-            proto = protos.getOrElse(protoIdx) { DexProto("V", emptyList()) },
-            name = strings.getOrElse(nameIdx) { "method_$idx" },
-          )
-        }
-
-      classes =
-        List(classDefsSize) { idx ->
-          parseClassDef(reader, classDefsOff + idx * 32)
-        }
+      stringIdsSize = reader.readInt().coerceIn(0, 1_000_000)
+      stringIdsOff = reader.readInt()
+      typeIdsSize = reader.readInt().coerceIn(0, 500_000)
+      typeIdsOff = reader.readInt()
+      protoIdsSize = reader.readInt().coerceIn(0, 500_000)
+      protoIdsOff = reader.readInt()
+      fieldIdsSize = reader.readInt().coerceIn(0, 500_000)
+      fieldIdsOff = reader.readInt()
+      methodIdsSize = reader.readInt().coerceIn(0, 500_000)
+      methodIdsOff = reader.readInt()
+      classCount = reader.readInt().coerceIn(0, 200_000)
+      classDefsOff = reader.readInt()
+      stringsCache = arrayOfNulls(stringIdsSize)
     }
   }
 
-  private fun parseClassDef(reader: BinaryReader, offset: Int): DexClassDef {
+  fun getString(idx: Int): String {
+    if (idx < 0 || idx >= stringIdsSize) return ""
+    stringsCache[idx]?.let { return it }
+    val reader = BinaryReader(bytes)
+    val dataOff = reader.readIntAt(stringIdsOff + idx * 4)
+    val decoded =
+      if (dataOff > 0 && dataOff < bytes.size) {
+        reader.seek(dataOff)
+        reader.readMutf8String()
+      } else ""
+    stringsCache[idx] = decoded
+    return decoded
+  }
+
+  fun getType(idx: Int): String {
+    if (idx < 0 || idx >= typeIdsSize) return "Ljava/lang/Object;"
+    val strIdx = BinaryReader(bytes).readIntAt(typeIdsOff + idx * 4)
+    return getString(strIdx).ifEmpty { "Ljava/lang/Object;" }
+  }
+
+  fun getProto(idx: Int): DexProto {
+    if (idx < 0 || idx >= protoIdsSize) return DexProto("V", emptyList())
+    val reader = BinaryReader(bytes)
+    val base = protoIdsOff + idx * 12
+    val retTypeIdx = reader.readIntAt(base + 4)
+    val paramsOff = reader.readIntAt(base + 8)
+    val retType = getType(retTypeIdx)
+    val paramTypes =
+      if (paramsOff > 0 && paramsOff + 4 <= bytes.size) {
+        reader.seek(paramsOff)
+        val count = reader.readInt().coerceIn(0, 255)
+        List(count) { getType(reader.readUShort()) }
+      } else emptyList()
+    return DexProto(retType, paramTypes)
+  }
+
+  fun getFieldRef(idx: Int): DexFieldRef? {
+    if (idx < 0 || idx >= fieldIdsSize) return null
+    val reader = BinaryReader(bytes)
+    val base = fieldIdsOff + idx * 8
+    val classIdx = reader.readUShortAt(base)
+    val typeIdx = reader.readUShortAt(base + 2)
+    val nameIdx = reader.readIntAt(base + 4)
+    return DexFieldRef(
+      classType = getType(classIdx),
+      type = getType(typeIdx),
+      name = getString(nameIdx).ifEmpty { "field_$idx" },
+    )
+  }
+
+  fun getMethodRef(idx: Int): DexMethodRef? {
+    if (idx < 0 || idx >= methodIdsSize) return null
+    val reader = BinaryReader(bytes)
+    val base = methodIdsOff + idx * 8
+    val classIdx = reader.readUShortAt(base)
+    val protoIdx = reader.readUShortAt(base + 2)
+    val nameIdx = reader.readIntAt(base + 4)
+    return DexMethodRef(
+      classType = getType(classIdx),
+      proto = getProto(protoIdx),
+      name = getString(nameIdx).ifEmpty { "method_$idx" },
+    )
+  }
+
+  /**
+   * Streams classes one at a time so large multi-dex APKs never hold all decoded instructions in RAM.
+   */
+  inline fun forEachClass(action: (index: Int, classDef: DexClassDef) -> Unit) {
+    if (!isValid) return
+    val reader = BinaryReader(bytes)
+    for (idx in 0 until classCount) {
+      val off = classDefsOff + idx * 32
+      if (off + 32 > bytes.size) break
+      action(idx, parseClassDef(reader, off))
+    }
+  }
+
+  fun readAllClasses(): List<DexClassDef> {
+    val out = ArrayList<DexClassDef>(classCount)
+    forEachClass { _, cls -> out.add(cls) }
+    return out
+  }
+
+  fun parseClassDef(reader: BinaryReader, offset: Int): DexClassDef {
     reader.seek(offset)
     val classIdx = reader.readInt()
     val accessFlags = reader.readInt()
@@ -178,15 +218,15 @@ internal class DexFileParser(private val bytes: ByteArray) {
     val classDataOff = reader.readInt()
     val staticValuesOff = reader.readInt()
 
-    val descriptor = types.getOrElse(classIdx) { "LUnknown;" }
-    val superclass = if (superclassIdx >= 0) types.getOrNull(superclassIdx) else null
-    val sourceFile = if (sourceFileIdx >= 0) strings.getOrNull(sourceFileIdx) else null
+    val descriptor = getType(classIdx)
+    val superclass = if (superclassIdx >= 0) getType(superclassIdx) else null
+    val sourceFile = if (sourceFileIdx >= 0) getString(sourceFileIdx).ifEmpty { null } else null
 
     val interfaces =
       if (interfacesOff > 0 && interfacesOff + 4 <= bytes.size) {
         reader.seek(interfacesOff)
         val count = reader.readInt().coerceIn(0, 256)
-        List(count) { types.getOrElse(reader.readUShort()) { "Ljava/lang/Object;" } }
+        List(count) { getType(reader.readUShort()) }
       } else emptyList()
 
     val staticValues =
@@ -210,7 +250,7 @@ internal class DexFileParser(private val bytes: ByteArray) {
       for (i in 0 until staticFieldsSize) {
         fieldIdx += reader.readUleb128()
         val flags = reader.readUleb128()
-        val ref = fields.getOrElse(fieldIdx) { DexFieldRef(descriptor, "Ljava/lang/Object;", "f$i") }
+        val ref = getFieldRef(fieldIdx) ?: DexFieldRef(descriptor, "Ljava/lang/Object;", "f$i")
         staticFields.add(DexFieldDef(ref, flags, staticValues.getOrNull(i)))
       }
 
@@ -218,7 +258,7 @@ internal class DexFileParser(private val bytes: ByteArray) {
       for (i in 0 until instanceFieldsSize) {
         fieldIdx += reader.readUleb128()
         val flags = reader.readUleb128()
-        val ref = fields.getOrElse(fieldIdx) { DexFieldRef(descriptor, "Ljava/lang/Object;", "f$i") }
+        val ref = getFieldRef(fieldIdx) ?: DexFieldRef(descriptor, "Ljava/lang/Object;", "f$i")
         instanceFields.add(DexFieldDef(ref, flags))
       }
 
@@ -227,10 +267,7 @@ internal class DexFileParser(private val bytes: ByteArray) {
         methodIdx += reader.readUleb128()
         val flags = reader.readUleb128()
         val codeOff = reader.readUleb128()
-        val ref =
-          methods.getOrElse(methodIdx) {
-            DexMethodRef(descriptor, DexProto("V", emptyList()), "m$i")
-          }
+        val ref = getMethodRef(methodIdx) ?: DexMethodRef(descriptor, DexProto("V", emptyList()), "m$i")
         val code = if (codeOff > 0) parseCodeItem(codeOff) else null
         directMethods.add(DexMethodDef(ref, flags, isDirect = true, code = code))
       }
@@ -240,10 +277,7 @@ internal class DexFileParser(private val bytes: ByteArray) {
         methodIdx += reader.readUleb128()
         val flags = reader.readUleb128()
         val codeOff = reader.readUleb128()
-        val ref =
-          methods.getOrElse(methodIdx) {
-            DexMethodRef(descriptor, DexProto("V", emptyList()), "m$i")
-          }
+        val ref = getMethodRef(methodIdx) ?: DexMethodRef(descriptor, DexProto("V", emptyList()), "m$i")
         val code = if (codeOff > 0) parseCodeItem(codeOff) else null
         virtualMethods.add(DexMethodDef(ref, flags, isDirect = false, code = code))
       }
@@ -265,11 +299,11 @@ internal class DexFileParser(private val bytes: ByteArray) {
   private fun parseEncodedArray(reader: BinaryReader, offset: Int): List<String?> {
     reader.seek(offset)
     val size = reader.readUleb128().coerceIn(0, 2000)
-    return List(size) { readEncodedValue(reader) }
+    return List(size) { readEncodedValue(reader, 0) }
   }
 
-  private fun readEncodedValue(reader: BinaryReader): String? {
-    if (!reader.hasRemaining(1)) return null
+  private fun readEncodedValue(reader: BinaryReader, depth: Int): String? {
+    if (!reader.hasRemaining(1) || depth > 8) return null
     val header = reader.readUByte()
     val valueType = header and 0x1F
     val valueArg = (header shr 5) and 0x07
@@ -292,43 +326,42 @@ internal class DexFileParser(private val bytes: ByteArray) {
     }
 
     return when (valueType) {
-      0x00 -> readSigned(1).toString() // byte
-      0x02 -> readSigned(valueArg + 1).toString() // short
-      0x03 -> "'\\u%04x'".format(readUnsigned(valueArg + 1).toInt()) // char
-      0x04 -> readSigned(valueArg + 1).toString() // int
-      0x06 -> "${readSigned(valueArg + 1)}L" // long
+      0x00 -> readSigned(1).toString()
+      0x02 -> readSigned(valueArg + 1).toString()
+      0x03 -> "'\\u%04x'".format(readUnsigned(valueArg + 1).toInt())
+      0x04 -> readSigned(valueArg + 1).toString()
+      0x06 -> "${readSigned(valueArg + 1)}L"
       0x10 -> {
-        val raw = (readUnsigned(valueArg + 1).toInt()) shl ((3 - valueArg) * 8)
+        val raw = (readUnsigned(valueArg + 1).toInt()) shl ((3 - valueArg).coerceAtLeast(0) * 8)
         "${java.lang.Float.intBitsToFloat(raw)}f"
       }
       0x11 -> {
-        val raw = (readUnsigned(valueArg + 1)) shl ((7 - valueArg) * 8)
+        val raw = (readUnsigned(valueArg + 1)) shl ((7 - valueArg).coerceAtLeast(0) * 8)
         java.lang.Double.longBitsToDouble(raw).toString()
       }
       0x17 -> {
         val idx = readUnsigned(valueArg + 1).toInt()
-        val s = strings.getOrElse(idx) { "" }
-        "\"${escapeJavaString(s)}\""
+        "\"${escapeJavaString(getString(idx))}\""
       }
       0x18 -> {
         val idx = readUnsigned(valueArg + 1).toInt()
-        "${DalvikOpcodes.simpleName(DalvikOpcodes.descriptorToJavaType(types.getOrElse(idx) { "Object" }))}.class"
+        "${DalvikOpcodes.simpleName(DalvikOpcodes.descriptorToJavaType(getType(idx)))}.class"
       }
       0x19, 0x1B -> {
         val idx = readUnsigned(valueArg + 1).toInt()
-        fields.getOrNull(idx)?.let { "${DalvikOpcodes.simpleName(DalvikOpcodes.descriptorToJavaType(it.classType))}.${it.name}" }
+        getFieldRef(idx)?.let { "${DalvikOpcodes.simpleName(DalvikOpcodes.descriptorToJavaType(it.classType))}.${it.name}" }
       }
       0x1C -> {
         val count = reader.readUleb128().coerceIn(0, 64)
-        repeat(count) { readEncodedValue(reader) }
+        repeat(count) { readEncodedValue(reader, depth + 1) }
         null
       }
       0x1D -> {
-        reader.readUleb128() // type_idx
+        reader.readUleb128()
         val count = reader.readUleb128().coerceIn(0, 64)
         repeat(count) {
-          reader.readUleb128() // name_idx
-          readEncodedValue(reader)
+          reader.readUleb128()
+          readEncodedValue(reader, depth + 1)
         }
         null
       }
@@ -346,17 +379,19 @@ internal class DexFileParser(private val bytes: ByteArray) {
     val outsSize = reader.readUShort()
     val triesSize = reader.readUShort()
     reader.readInt() // debug_info_off
-    val insnsSize = reader.readInt().coerceIn(0, 200_000)
+    val maxInsns = ((bytes.size - reader.pos) / 2).coerceIn(0, 200_000)
+    val insnsSize = reader.readInt().coerceIn(0, maxInsns)
 
     val insns = ShortArray(insnsSize) { reader.readShort() }
 
-    val tries = ArrayList<DexTryItem>(triesSize)
+    val tries = ArrayList<DexTryItem>(triesSize.coerceIn(0, 1024))
     if (triesSize > 0) {
       if (insnsSize % 2 != 0) reader.readUShort() // padding
       val triesStart = reader.pos
       val handlersBase = triesStart + triesSize * 8
 
-      for (t in 0 until triesSize) {
+      for (t in 0 until triesSize.coerceIn(0, 1024)) {
+        if (triesStart + t * 8 + 8 > bytes.size) break
         reader.seek(triesStart + t * 8)
         val startAddr = reader.readInt()
         val insnCount = reader.readUShort()
@@ -364,14 +399,14 @@ internal class DexFileParser(private val bytes: ByteArray) {
         val handlerList = ArrayList<Pair<String, Int>>()
 
         val handlerPos = handlersBase + handlerOff
-        if (handlerPos < bytes.size) {
+        if (handlerPos in 0 until bytes.size) {
           reader.seek(handlerPos)
           val count = reader.readSleb128()
           val absCount = kotlin.math.abs(count).coerceIn(0, 64)
           for (h in 0 until absCount) {
             val typeIdx = reader.readUleb128()
             val addr = reader.readUleb128()
-            handlerList.add(types.getOrElse(typeIdx) { "Ljava/lang/Throwable;" } to addr)
+            handlerList.add(getType(typeIdx) to addr)
           }
           if (count <= 0) {
             val catchAllAddr = reader.readUleb128()
@@ -393,28 +428,28 @@ internal class DexFileParser(private val bytes: ByteArray) {
       val unit0 = insns[pc].toInt() and 0xFFFF
       val opcode = unit0 and 0xFF
 
-      // Handle switch/array data payloads cleanly
       if (unit0 == 0x0100 || unit0 == 0x0200 || unit0 == 0x0300) {
-        val payloadUnits =
+        val rawUnits: Long =
           when (unit0) {
             0x0100 -> {
               val size = if (pc + 1 < insns.size) insns[pc + 1].toInt() and 0xFFFF else 0
-              4 + size * 2
+              4L + size.toLong() * 2L
             }
             0x0200 -> {
               val size = if (pc + 1 < insns.size) insns[pc + 1].toInt() and 0xFFFF else 0
-              2 + size * 4
+              2L + size.toLong() * 4L
             }
             0x0300 -> {
               val width = if (pc + 1 < insns.size) insns[pc + 1].toInt() and 0xFFFF else 1
               val size =
                 if (pc + 3 < insns.size) {
-                  (insns[pc + 2].toInt() and 0xFFFF) or ((insns[pc + 3].toInt() and 0xFFFF) shl 16)
-                } else 0
-              4 + ((size * width + 1) / 2)
+                  (insns[pc + 2].toInt() and 0xFFFF).toLong() or ((insns[pc + 3].toInt() and 0xFFFF).toLong() shl 16)
+                } else 0L
+              4L + ((size * width.toLong() + 1L) / 2L)
             }
-            else -> 1
-          }.coerceAtLeast(1)
+            else -> 1L
+          }
+        val payloadUnits = rawUnits.coerceIn(1L, (insns.size - pc).toLong().coerceAtLeast(1L)).toInt()
         result.add(
           DecodedInsn(
             offset = pc,
@@ -450,100 +485,50 @@ internal class DexFileParser(private val bytes: ByteArray) {
             val b = ((unit0 shr 12) and 0x0F).let { if (it >= 8) it - 16 else it }
             DecodedInsn(pc, opcode, spec, intArrayOf(a), literal = b.toLong())
           }
-          InsnFormat.FMT_11X -> {
-            val a = hiByte(unit0)
-            DecodedInsn(pc, opcode, spec, intArrayOf(a))
-          }
+          InsnFormat.FMT_11X -> DecodedInsn(pc, opcode, spec, intArrayOf(hiByte(unit0)))
           InsnFormat.FMT_10T -> {
             val off = (unit0 shr 8).toByte().toInt()
             DecodedInsn(pc, opcode, spec, intArrayOf(), targetOffset = pc + off)
           }
-          InsnFormat.FMT_20T -> {
-            val off = s(1)
-            DecodedInsn(pc, opcode, spec, intArrayOf(), targetOffset = pc + off)
-          }
-          InsnFormat.FMT_22X -> {
-            val a = hiByte(unit0)
-            val b = u(1)
-            DecodedInsn(pc, opcode, spec, intArrayOf(a, b))
-          }
-          InsnFormat.FMT_21T -> {
-            val a = hiByte(unit0)
-            val off = s(1)
-            DecodedInsn(pc, opcode, spec, intArrayOf(a), targetOffset = pc + off)
-          }
-          InsnFormat.FMT_21S -> {
-            val a = hiByte(unit0)
-            val lit = s(1).toLong()
-            DecodedInsn(pc, opcode, spec, intArrayOf(a), literal = lit)
-          }
+          InsnFormat.FMT_20T -> DecodedInsn(pc, opcode, spec, intArrayOf(), targetOffset = pc + s(1))
+          InsnFormat.FMT_22X -> DecodedInsn(pc, opcode, spec, intArrayOf(hiByte(unit0), u(1)))
+          InsnFormat.FMT_21T -> DecodedInsn(pc, opcode, spec, intArrayOf(hiByte(unit0)), targetOffset = pc + s(1))
+          InsnFormat.FMT_21S -> DecodedInsn(pc, opcode, spec, intArrayOf(hiByte(unit0)), literal = s(1).toLong())
           InsnFormat.FMT_21H -> {
-            val a = hiByte(unit0)
             val raw = s(1).toLong()
             val lit = if (opcode == 0x15) raw shl 16 else raw shl 48
-            DecodedInsn(pc, opcode, spec, intArrayOf(a), literal = lit)
+            DecodedInsn(pc, opcode, spec, intArrayOf(hiByte(unit0)), literal = lit)
           }
-          InsnFormat.FMT_21C -> {
-            val a = hiByte(unit0)
-            val idx = u(1)
-            DecodedInsn(pc, opcode, spec, intArrayOf(a), refIndex = idx)
-          }
+          InsnFormat.FMT_21C -> DecodedInsn(pc, opcode, spec, intArrayOf(hiByte(unit0)), refIndex = u(1))
           InsnFormat.FMT_23X -> {
-            val a = hiByte(unit0)
             val u1 = u(1)
-            val b = u1 and 0xFF
-            val c = (u1 shr 8) and 0xFF
-            DecodedInsn(pc, opcode, spec, intArrayOf(a, b, c))
+            DecodedInsn(pc, opcode, spec, intArrayOf(hiByte(unit0), u1 and 0xFF, (u1 shr 8) and 0xFF))
           }
           InsnFormat.FMT_22B -> {
-            val a = hiByte(unit0)
             val u1 = u(1)
-            val b = u1 and 0xFF
             val lit = ((u1 shr 8) and 0xFF).toByte().toLong()
-            DecodedInsn(pc, opcode, spec, intArrayOf(a, b), literal = lit)
+            DecodedInsn(pc, opcode, spec, intArrayOf(hiByte(unit0), u1 and 0xFF), literal = lit)
           }
           InsnFormat.FMT_22T -> {
             val a = (unit0 shr 8) and 0x0F
             val b = (unit0 shr 12) and 0x0F
-            val off = s(1)
-            DecodedInsn(pc, opcode, spec, intArrayOf(a, b), targetOffset = pc + off)
+            DecodedInsn(pc, opcode, spec, intArrayOf(a, b), targetOffset = pc + s(1))
           }
           InsnFormat.FMT_22S -> {
             val a = (unit0 shr 8) and 0x0F
             val b = (unit0 shr 12) and 0x0F
-            val lit = s(1).toLong()
-            DecodedInsn(pc, opcode, spec, intArrayOf(a, b), literal = lit)
+            DecodedInsn(pc, opcode, spec, intArrayOf(a, b), literal = s(1).toLong())
           }
           InsnFormat.FMT_22C -> {
             val a = (unit0 shr 8) and 0x0F
             val b = (unit0 shr 12) and 0x0F
-            val idx = u(1)
-            DecodedInsn(pc, opcode, spec, intArrayOf(a, b), refIndex = idx)
+            DecodedInsn(pc, opcode, spec, intArrayOf(a, b), refIndex = u(1))
           }
-          InsnFormat.FMT_30T -> {
-            val off = u(1) or (s(2) shl 16)
-            DecodedInsn(pc, opcode, spec, intArrayOf(), targetOffset = pc + off)
-          }
-          InsnFormat.FMT_32X -> {
-            val a = u(1)
-            val b = u(2)
-            DecodedInsn(pc, opcode, spec, intArrayOf(a, b))
-          }
-          InsnFormat.FMT_31I -> {
-            val a = hiByte(unit0)
-            val lit = (u(1) or (s(2) shl 16)).toLong()
-            DecodedInsn(pc, opcode, spec, intArrayOf(a), literal = lit)
-          }
-          InsnFormat.FMT_31T -> {
-            val a = hiByte(unit0)
-            val off = u(1) or (s(2) shl 16)
-            DecodedInsn(pc, opcode, spec, intArrayOf(a), targetOffset = pc + off)
-          }
-          InsnFormat.FMT_31C -> {
-            val a = hiByte(unit0)
-            val idx = u(1) or (s(2) shl 16)
-            DecodedInsn(pc, opcode, spec, intArrayOf(a), refIndex = idx)
-          }
+          InsnFormat.FMT_30T -> DecodedInsn(pc, opcode, spec, intArrayOf(), targetOffset = pc + (u(1) or (s(2) shl 16)))
+          InsnFormat.FMT_32X -> DecodedInsn(pc, opcode, spec, intArrayOf(u(1), u(2)))
+          InsnFormat.FMT_31I -> DecodedInsn(pc, opcode, spec, intArrayOf(hiByte(unit0)), literal = (u(1) or (s(2) shl 16)).toLong())
+          InsnFormat.FMT_31T -> DecodedInsn(pc, opcode, spec, intArrayOf(hiByte(unit0)), targetOffset = pc + (u(1) or (s(2) shl 16)))
+          InsnFormat.FMT_31C -> DecodedInsn(pc, opcode, spec, intArrayOf(hiByte(unit0)), refIndex = u(1) or (s(2) shl 16))
           InsnFormat.FMT_35C, InsnFormat.FMT_45CC -> {
             val count = (unit0 shr 12) and 0x0F
             val idx = u(1)
@@ -561,13 +546,12 @@ internal class DexFileParser(private val bytes: ByteArray) {
             DecodedInsn(pc, opcode, spec, regs, refIndex = idx)
           }
           InsnFormat.FMT_51L -> {
-            val a = hiByte(unit0)
             val lit =
               u(1).toLong() or
                 (u(2).toLong() shl 16) or
                 (u(3).toLong() shl 32) or
                 (u(4).toLong() shl 48)
-            DecodedInsn(pc, opcode, spec, intArrayOf(a), literal = lit)
+            DecodedInsn(pc, opcode, spec, intArrayOf(hiByte(unit0)), literal = lit)
           }
         }
 

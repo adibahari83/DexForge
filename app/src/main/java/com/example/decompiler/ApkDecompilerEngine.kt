@@ -187,9 +187,10 @@ class ApkDecompilerEngine(private val context: Context) {
         }
       }
 
-      // 4. Parse and decompile classes*.dex
+      // 4. Parse and decompile classes*.dex using streaming per-class emission
       val sourcesRoot = File(projectDir, "sources").apply { mkdirs() }
       val smaliRoot = File(projectDir, "smali").apply { mkdirs() }
+      val createdDirs = HashSet<String>(512)
       var javaClasses = 0
       var smaliClasses = 0
       var totalMethods = 0
@@ -204,40 +205,22 @@ class ApkDecompilerEngine(private val context: Context) {
             "Memuat bytecode $dexName...",
           )
         )
-        val parser = DexFileParser(dexFile.readBytes())
-        if (parser.isValid) {
-          val classCount = parser.classes.size.coerceAtLeast(1)
-          parser.classes.forEachIndexed { cIdx, cls ->
-            val relClassPath = DalvikOpcodes.classPathOfDescriptor(cls.descriptor)
-            if (relClassPath.isNotEmpty() && !relClassPath.contains("..")) {
-              val javaFile = File(sourcesRoot, "$relClassPath.java").apply { parentFile?.mkdirs() }
-              val smaliFile = File(smaliRoot, "$relClassPath.smali").apply { parentFile?.mkdirs() }
-
-              javaFile.writeText(
-                DexCodeEmitter.emitJava(cls, parser, arscResult.resourceMap),
-                StandardCharsets.UTF_8,
-              )
-              smaliFile.writeText(DexCodeEmitter.emitSmali(cls, parser), StandardCharsets.UTF_8)
-
-              javaClasses++
-              smaliClasses++
-              totalMethods += cls.directMethods.size + cls.virtualMethods.size
-              totalFields += cls.staticFields.size + cls.instanceFields.size
-            }
-
-            if (cIdx % 40 == 0) {
-              val base = 60 + (dexIdx * 30 / sortedDex.size.coerceAtLeast(1))
-              val sub = (cIdx * 30 / classCount / sortedDex.size.coerceAtLeast(1))
-              onProgress(
-                DecompileProgress(
-                  DecompileStage.DECOMPILING_DEX,
-                  (base + sub).coerceAtMost(91),
-                  "Dekompilasi $dexName: $cIdx/${parser.classes.size} kelas...",
-                )
-              )
-            }
-          }
-        }
+        val counts =
+          decompileSingleDex(
+            dexName = dexName,
+            dexFile = dexFile,
+            dexIdx = dexIdx,
+            totalDexCount = sortedDex.size.coerceAtLeast(1),
+            sourcesRoot = sourcesRoot,
+            smaliRoot = smaliRoot,
+            createdDirs = createdDirs,
+            resourceMap = arscResult.resourceMap,
+            onProgress = onProgress,
+          )
+        javaClasses += counts[0]
+        smaliClasses += counts[1]
+        totalMethods += counts[2]
+        totalFields += counts[3]
       }
 
       // 5. Index project folder stats & persist metadata
@@ -616,5 +599,70 @@ class ApkDecompilerEngine(private val context: Context) {
       nativeAbis = json.optJSONArray("nativeAbis").toStrList(),
       signatureFiles = json.optJSONArray("signatureFiles").toStrList(),
     )
+  }
+
+  private fun decompileSingleDex(
+    dexName: String,
+    dexFile: File,
+    dexIdx: Int,
+    totalDexCount: Int,
+    sourcesRoot: File,
+    smaliRoot: File,
+    createdDirs: HashSet<String>,
+    resourceMap: Map<Int, ResourceEntry>,
+    onProgress: (DecompileProgress) -> Unit,
+  ): IntArray {
+    val parser = DexFileParser(dexFile.readBytes())
+    if (!parser.isValid) return intArrayOf(0, 0, 0, 0)
+
+    var javaClasses = 0
+    var smaliClasses = 0
+    var totalMethods = 0
+    var totalFields = 0
+    val totalClasses = parser.classCount.coerceAtLeast(1)
+
+    parser.forEachClass { cIdx, cls ->
+      val relClassPath = DalvikOpcodes.classPathOfDescriptor(cls.descriptor)
+      if (relClassPath.isNotEmpty() && !relClassPath.contains("..")) {
+        val javaFile = File(sourcesRoot, "$relClassPath.java")
+        val smaliFile = File(smaliRoot, "$relClassPath.smali")
+
+        javaFile.parentFile?.let { dir ->
+          if (createdDirs.add(dir.absolutePath)) dir.mkdirs()
+        }
+        smaliFile.parentFile?.let { dir ->
+          if (createdDirs.add(dir.absolutePath)) dir.mkdirs()
+        }
+
+        val javaCode =
+          runCatching { DexCodeEmitter.emitJava(cls, parser, resourceMap) }
+            .getOrElse { "// Gagal mendekompilasi ${cls.descriptor}: ${it.message}\n" }
+        val smaliCode =
+          runCatching { DexCodeEmitter.emitSmali(cls, parser) }
+            .getOrElse { "# Gagal mendisassembler ${cls.descriptor}: ${it.message}\n" }
+
+        javaFile.writeText(javaCode, StandardCharsets.UTF_8)
+        smaliFile.writeText(smaliCode, StandardCharsets.UTF_8)
+
+        javaClasses++
+        smaliClasses++
+        totalMethods += cls.directMethods.size + cls.virtualMethods.size
+        totalFields += cls.staticFields.size + cls.instanceFields.size
+      }
+
+      if (cIdx % 60 == 0) {
+        val base = 60 + (dexIdx * 30 / totalDexCount)
+        val sub = (cIdx * 30 / totalClasses / totalDexCount)
+        onProgress(
+          DecompileProgress(
+            DecompileStage.DECOMPILING_DEX,
+            (base + sub).coerceAtMost(91),
+            "Dekompilasi $dexName: $cIdx/${parser.classCount} kelas...",
+          )
+        )
+      }
+    }
+
+    return intArrayOf(javaClasses, smaliClasses, totalMethods, totalFields)
   }
 }

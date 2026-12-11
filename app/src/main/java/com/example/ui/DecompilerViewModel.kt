@@ -19,6 +19,7 @@ import com.example.github.GitHubUploadResult
 import com.example.github.SecureTokenStore
 import java.io.File
 import java.nio.charset.StandardCharsets
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -152,11 +153,13 @@ class DecompilerViewModel(application: Application) : AndroidViewModel(applicati
           )
         }
         openProject(project)
-      } catch (e: Exception) {
+      } catch (e: CancellationException) {
+        throw e
+      } catch (t: Throwable) {
         _uiState.update {
           it.copy(
             decompileProgress = null,
-            snackbarMessage = "Gagal mendekompilasi APK: ${e.message ?: "Format tidak valid"}",
+            snackbarMessage = "Gagal mendekompilasi APK: ${t.message ?: t.javaClass.simpleName}",
           )
         }
       }
@@ -166,15 +169,20 @@ class DecompilerViewModel(application: Application) : AndroidViewModel(applicati
   fun decompileSelfApk() {
     if (_uiState.value.decompileProgress != null) return
     val ctx = getApplication<Application>()
-    val sourceApk = File(ctx.applicationInfo.sourceDir)
-    if (!sourceApk.exists()) {
-      _uiState.update { it.copy(snackbarMessage = "File APK aplikasi tidak ditemukan di perangkat.") }
+    val sourceDir = ctx.applicationInfo.sourceDir
+    if (sourceDir.isNullOrBlank()) {
+      _uiState.update { it.copy(snackbarMessage = "Lokasi APK aplikasi tidak tersedia.") }
+      return
+    }
+    val sourceApk = File(sourceDir)
+    if (!sourceApk.exists() || !sourceApk.canRead()) {
+      _uiState.update { it.copy(snackbarMessage = "File APK aplikasi tidak dapat dibaca di perangkat.") }
       return
     }
     viewModelScope.launch {
       try {
         val project =
-          engine.decompileApkFile(sourceApk, "DexForge_sample.apk") { progress ->
+          engine.decompileApkFile(sourceApk, "DexForge_demo.apk") { progress ->
             _uiState.update { it.copy(decompileProgress = progress) }
           }
         val list = engine.loadSavedProjects()
@@ -182,15 +190,17 @@ class DecompilerViewModel(application: Application) : AndroidViewModel(applicati
           it.copy(
             projects = list,
             decompileProgress = null,
-            snackbarMessage = "Sample APK berhasil didekompilasi (${project.stats.javaClassesCount} kelas).",
+            snackbarMessage = "Demo APK berhasil didekompilasi (${project.stats.javaClassesCount} kelas).",
           )
         }
         openProject(project)
-      } catch (e: Exception) {
+      } catch (e: CancellationException) {
+        throw e
+      } catch (t: Throwable) {
         _uiState.update {
           it.copy(
             decompileProgress = null,
-            snackbarMessage = "Gagal mendekompilasi sample: ${e.message}",
+            snackbarMessage = "Gagal mendekompilasi demo APK: ${t.message ?: t.javaClass.simpleName}",
           )
         }
       }

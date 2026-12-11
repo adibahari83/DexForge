@@ -103,19 +103,19 @@ internal object DexCodeEmitter {
 
           when (insn.spec.refKind) {
             RefKind.STRING -> {
-              val s = dex.strings.getOrElse(insn.refIndex) { "" }
+              val s = dex.getString(insn.refIndex)
               sb.append(", \"").append(DexFileParser.escapeJavaString(s)).append('"')
             }
             RefKind.TYPE -> {
-              val t = dex.types.getOrElse(insn.refIndex) { "Ljava/lang/Object;" }
+              val t = dex.getType(insn.refIndex)
               sb.append(", ").append(t)
             }
             RefKind.FIELD -> {
-              val f = dex.fields.getOrNull(insn.refIndex)
+              val f = dex.getFieldRef(insn.refIndex)
               if (f != null) sb.append(", ").append(f.classType).append("->").append(f.name).append(':').append(f.type)
             }
             RefKind.METHOD -> {
-              val mr = dex.methods.getOrNull(insn.refIndex)
+              val mr = dex.getMethodRef(insn.refIndex)
               if (mr != null) {
                 sb.append(", ").append(mr.classType).append("->").append(mr.name)
                   .append('(').append(mr.proto.paramTypes.joinToString("")).append(')')
@@ -362,23 +362,23 @@ internal object DexCodeEmitter {
         }
         op == 0x1a || op == 0x1b -> { // const-string
           val dst = insn.regs[0]
-          val str = dex.strings.getOrElse(insn.refIndex) { "" }
+          val str = dex.getString(insn.refIndex)
           regExpr[dst] = "\"${DexFileParser.escapeJavaString(str)}\""
         }
         op == 0x1c -> { // const-class
           val dst = insn.regs[0]
-          val t = dex.types.getOrElse(insn.refIndex) { "Ljava/lang/Object;" }
+          val t = dex.getType(insn.refIndex)
           regExpr[dst] = "${useType(t)}.class"
         }
         op == 0x1f -> { // check-cast
           val dst = insn.regs[0]
-          val t = dex.types.getOrElse(insn.refIndex) { "Ljava/lang/Object;" }
+          val t = dex.getType(insn.refIndex)
           regExpr[dst] = "((${useType(t)}) ${regVar(dst)})"
         }
         op == 0x20 -> { // instance-of
           val dst = insn.regs[0]
           val src = insn.regs[1]
-          val t = dex.types.getOrElse(insn.refIndex) { "Ljava/lang/Object;" }
+          val t = dex.getType(insn.refIndex)
           regExpr[dst] = "(${regVar(src)} instanceof ${useType(t)})"
         }
         op == 0x21 -> { // array-length
@@ -388,14 +388,14 @@ internal object DexCodeEmitter {
         }
         op == 0x22 -> { // new-instance
           val dst = insn.regs[0]
-          val t = dex.types.getOrElse(insn.refIndex) { "Ljava/lang/Object;" }
+          val t = dex.getType(insn.refIndex)
           newInstances[dst] = useType(t)
           regExpr[dst] = "v$dst"
         }
         op == 0x23 -> { // new-array
           val dst = insn.regs[0]
           val sizeReg = insn.regs[1]
-          val t = dex.types.getOrElse(insn.refIndex) { "[Ljava/lang/Object;" }
+          val t = dex.getType(insn.refIndex)
           val jType = useType(t).removeSuffix("[]")
           regExpr[dst] = "new $jType[${regVar(sizeReg)}]"
         }
@@ -432,29 +432,29 @@ internal object DexCodeEmitter {
           line("${regVar(insn.regs[1])}[${regVar(insn.regs[2])}] = ${regVar(insn.regs[0])};")
         }
         op in 0x52..0x58 -> { // iget*
-          val f = dex.fields.getOrNull(insn.refIndex)
+          val f = dex.getFieldRef(insn.refIndex)
           val fName = f?.name ?: "field"
           regExpr[insn.regs[0]] = "${regVar(insn.regs[1])}.$fName"
         }
         op in 0x59..0x5f -> { // iput*
-          val f = dex.fields.getOrNull(insn.refIndex)
+          val f = dex.getFieldRef(insn.refIndex)
           val fName = f?.name ?: "field"
           line("${regVar(insn.regs[1])}.$fName = ${regVar(insn.regs[0])};")
         }
         op in 0x60..0x66 -> { // sget*
-          val f = dex.fields.getOrNull(insn.refIndex)
+          val f = dex.getFieldRef(insn.refIndex)
           if (f != null) {
             regExpr[insn.regs[0]] = "${useType(f.classType)}.${f.name}"
           }
         }
         op in 0x67..0x6d -> { // sput*
-          val f = dex.fields.getOrNull(insn.refIndex)
+          val f = dex.getFieldRef(insn.refIndex)
           if (f != null) {
             line("${useType(f.classType)}.${f.name} = ${regVar(insn.regs[0])};")
           }
         }
         op in 0x6e..0x78 -> { // invoke-*
-          val mr = dex.methods.getOrNull(insn.refIndex)
+          val mr = dex.getMethodRef(insn.refIndex)
           if (mr != null) {
             val isInvokeStatic = op == 0x71 || op == 0x77
             val argsList =

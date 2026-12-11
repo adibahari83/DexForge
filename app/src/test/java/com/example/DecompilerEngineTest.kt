@@ -66,10 +66,11 @@ class DecompilerEngineTest {
   fun dexParserAndEmitterDecompileValidMinimalDex() {
     val dexBytes = buildMinimalDex()
     val parser = DexFileParser(dexBytes)
+    val classes = parser.readAllClasses()
     assertTrue("DEX should be valid", parser.isValid)
-    assertEquals(1, parser.classes.size)
+    assertEquals(1, classes.size)
 
-    val cls = parser.classes.first()
+    val cls = classes.first()
     val smali = DexCodeEmitter.emitSmali(cls, parser)
     val java = DexCodeEmitter.emitJava(cls, parser)
 

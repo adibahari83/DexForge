@@ -312,6 +312,12 @@ private fun HeroActionCard(
             Text(text = stringResource(R.string.action_demo_self_apk), maxLines = 1)
           }
         }
+        Spacer(modifier = Modifier.height(10.dp))
+        Text(
+          text = stringResource(R.string.demo_self_apk_hint),
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
       }
     }
   }
